@@ -22,6 +22,7 @@ export type ScreenWake = {
 export function createScreenWake(overrides?: { wakeLock?: WakeLock | null; doc?: WakeDocument | null }): ScreenWake {
   let sentinel: WakeLockSentinel | null = null;
   let watching = false;
+  let generation = 0;
   const wakeLock = () =>
     overrides && "wakeLock" in overrides
       ? (overrides.wakeLock ?? null)
@@ -31,20 +32,28 @@ export function createScreenWake(overrides?: { wakeLock?: WakeLock | null; doc?:
       ? (overrides.doc ?? null)
       : (typeof document === "undefined" ? null : (document as unknown as WakeDocument));
 
+  const releaseSentinel = (held: WakeLockSentinel) => {
+    try {
+      void Promise.resolve(held.release()).catch(() => {});
+    } catch {}
+  };
   const onVisible = () => {
     if (doc()?.visibilityState === "visible" && !sentinel) void request();
   };
   const request = async () => {
     const lock = wakeLock();
     if (!lock) return;
+    const asked = generation;
     try {
       const next = await lock.request("screen");
+      if (asked !== generation || sentinel) {
+        if (next !== sentinel) releaseSentinel(next);
+        return;
+      }
       if (next.addEventListener) next.addEventListener("release", () => { if (sentinel === next) sentinel = null; });
       else next.onrelease = () => { if (sentinel === next) sentinel = null; };
       sentinel = next;
-    } catch {
-      sentinel = null;
-    }
+    } catch {}
   };
 
   return {
@@ -58,6 +67,7 @@ export function createScreenWake(overrides?: { wakeLock?: WakeLock | null; doc?:
       if (!sentinel) void request();
     },
     release() {
+      generation += 1;
       const target = doc();
       if (target && watching) {
         watching = false;
@@ -65,13 +75,7 @@ export function createScreenWake(overrides?: { wakeLock?: WakeLock | null; doc?:
       }
       const held = sentinel;
       sentinel = null;
-      if (held) {
-        try {
-          void Promise.resolve(held.release()).catch(() => {});
-        } catch {
-          // A failed release leaves nothing held.
-        }
-      }
+      if (held) releaseSentinel(held);
     },
     get held() {
       return sentinel !== null;

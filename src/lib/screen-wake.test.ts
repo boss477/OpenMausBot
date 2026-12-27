@@ -100,6 +100,76 @@ describe("screen wake lock", () => {
     expect(wake.held).toBe(true);
   });
 
+  it("releases a grant that arrives after the recording has stopped", async () => {
+    const doc = fakeDocument();
+    const lock = fakeWakeLock(doc);
+    let grant!: (sentinel: typeof lock.sentinel) => void;
+    lock.request.mockImplementationOnce(() => new Promise((resolve) => { grant = resolve; }));
+    const wake = createScreenWake({ wakeLock: lock, doc });
+    wake.acquire();
+    wake.release();
+    grant(lock.sentinel);
+    await Promise.resolve();
+    expect(wake.held).toBe(false);
+    expect(lock.sentinel.release).toHaveBeenCalledOnce();
+  });
+
+  it("does not replace the new recording's lock with a late grant from the previous one", async () => {
+    const doc = fakeDocument();
+    const previous = fakeWakeLock(doc);
+    const current = fakeWakeLock(doc);
+    let grant!: (sentinel: typeof previous.sentinel) => void;
+    current.request.mockImplementationOnce(() => new Promise((resolve) => { grant = resolve; }));
+    const wake = createScreenWake({ wakeLock: current, doc });
+    wake.acquire();
+    wake.release();
+    wake.acquire();
+    await Promise.resolve();
+    expect(wake.held).toBe(true);
+    grant(previous.sentinel);
+    await Promise.resolve();
+    expect(previous.sentinel.release).toHaveBeenCalledOnce();
+    expect(current.sentinel.release).not.toHaveBeenCalled();
+    wake.release();
+    expect(current.sentinel.release).toHaveBeenCalledOnce();
+  });
+
+  it("keeps only one lock when visibility requests another before a grant arrives", async () => {
+    const doc = fakeDocument();
+    const first = fakeWakeLock(doc);
+    const second = fakeWakeLock(doc);
+    let grant!: (sentinel: typeof first.sentinel) => void;
+    second.request.mockImplementationOnce(() => new Promise((resolve) => { grant = resolve; }));
+    const wake = createScreenWake({ wakeLock: second, doc });
+    wake.acquire();
+    doc.dispatch("visibilitychange");
+    await Promise.resolve();
+    expect(wake.held).toBe(true);
+    grant(first.sentinel);
+    await Promise.resolve();
+    expect(first.sentinel.release).toHaveBeenCalledOnce();
+    expect(second.sentinel.release).not.toHaveBeenCalled();
+    wake.release();
+    expect(second.sentinel.release).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a newer lock when an old request rejects late", async () => {
+    const doc = fakeDocument();
+    const lock = fakeWakeLock(doc);
+    let reject!: (error: Error) => void;
+    lock.request.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    const wake = createScreenWake({ wakeLock: lock, doc });
+    wake.acquire();
+    wake.release();
+    wake.acquire();
+    await Promise.resolve();
+    reject(new Error("previous request rejected"));
+    await Promise.resolve();
+    expect(wake.held).toBe(true);
+    wake.release();
+    expect(lock.sentinel.release).toHaveBeenCalledOnce();
+  });
+
   it("stops re-requesting once released", async () => {
     const doc = fakeDocument();
     const lock = fakeWakeLock(doc);

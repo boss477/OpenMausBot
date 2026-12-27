@@ -387,6 +387,18 @@ describe("Fish Audio listener", () => {
     expect(wakeRelease).toHaveBeenCalledOnce();
   });
 
+  it("releases a late wake lock grant after the recording stops", async () => {
+    let grant!: (sentinel: { release: typeof wakeRelease }) => void;
+    wakeRequest.mockImplementationOnce(() => new Promise((resolve) => { grant = resolve; }));
+    await fishSpeech.speechStart();
+    await fishSpeech.speechStop();
+    grant({ release: wakeRelease });
+    await Promise.resolve();
+    expect(wakeRelease).toHaveBeenCalledOnce();
+    expect(tracksStopped).toBe(1);
+    expect(sent.api).not.toHaveBeenCalled();
+  });
+
   it("keeps the wake lock out of a session that never reaches the microphone", async () => {
     getUserMedia.mockRejectedValueOnce(Object.assign(new Error("NotAllowedError"), { name: "NotAllowedError" }));
     await fishSpeech.speechStart();

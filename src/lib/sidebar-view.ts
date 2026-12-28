@@ -41,11 +41,13 @@ export function sortSidebar<T extends Recent>(items: T[], sort: SidebarSort, nam
 }
 
 let view: SidebarView | null = null;
+let lastStoredView: string | null | undefined;
 const listeners = new Set<() => void>();
 
 function load(): SidebarView {
   try {
-    return parseSidebarView(globalThis.localStorage?.getItem(SIDEBAR_VIEW_KEY) ?? null);
+    lastStoredView = globalThis.localStorage?.getItem(SIDEBAR_VIEW_KEY);
+    return parseSidebarView(lastStoredView ?? null);
   } catch {
     return DEFAULT_SIDEBAR_VIEW;
   }
@@ -67,7 +69,21 @@ function onStorage(event: StorageEvent) {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  if (listeners.size === 1 && typeof window !== "undefined") window.addEventListener("storage", onStorage);
+  if (listeners.size === 1 && typeof window !== "undefined") {
+    window.addEventListener("storage", onStorage);
+    // Another window may have changed the saved view while no listener was attached.
+    // Keep this session's choice if the underlying storage did not change (a write may have failed).
+    try {
+      const stored = globalThis.localStorage?.getItem(SIDEBAR_VIEW_KEY);
+      if (stored !== undefined && stored !== lastStoredView) {
+        lastStoredView = stored;
+        view = parseSidebarView(stored);
+        notify();
+      }
+    } catch {
+      // Blocked storage: keep the current session's view.
+    }
+  }
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0 && typeof window !== "undefined") window.removeEventListener("storage", onStorage);
@@ -77,7 +93,12 @@ function subscribe(listener: () => void): () => void {
 export function setSidebarView(patch: Partial<SidebarView>): void {
   view = { ...readSidebarView(), ...patch };
   try {
-    globalThis.localStorage?.setItem(SIDEBAR_VIEW_KEY, JSON.stringify(view));
+    const storage = globalThis.localStorage;
+    if (storage) {
+      const serialized = JSON.stringify(view);
+      storage.setItem(SIDEBAR_VIEW_KEY, serialized);
+      lastStoredView = serialized;
+    }
   } catch {
     // Full or blocked storage: the choice holds for this session.
   }
